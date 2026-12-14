@@ -1,4 +1,5 @@
 use reqwest::Client;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
@@ -6,9 +7,32 @@ use std::error::Error;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const PAPER_TRADING_BASE_URL: &str = "https://paper-api.alpaca.markets";
-const MARKET_DATA_BASE_URL: &str = "https://data.alpaca.markets";
+const PAPER_TRADING_BASE_URL: &str = concat!("https://", "paper-api", ".alpaca.markets");
+const MARKET_DATA_BASE_URL: &str = concat!("https://", "data", ".alpaca.markets");
 const MAX_DAILY_ORDERS: u32 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionContractType {
+    Call,
+    Put,
+}
+
+impl OptionContractType {
+    pub fn as_api_str(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Put => "put",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct OptionChainQuery<'a> {
+    pub expiration_date: Option<&'a str>,
+    pub contract_type: Option<OptionContractType>,
+    pub strike_price_gte: Option<Decimal>,
+    pub strike_price_lte: Option<Decimal>,
+}
 
 #[derive(Debug)]
 pub enum BrokerError {
@@ -72,11 +96,11 @@ pub struct OptionSnapshot {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct OptionQuote {
     #[serde(rename = "bp")]
-    pub bid_price: f64,
+    pub bid_price: Decimal,
     #[serde(rename = "bs")]
     pub bid_size: u64,
     #[serde(rename = "ap")]
-    pub ask_price: f64,
+    pub ask_price: Decimal,
     #[serde(rename = "as")]
     pub ask_size: u64,
 }
@@ -84,7 +108,7 @@ pub struct OptionQuote {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct OptionTrade {
     #[serde(rename = "p")]
-    pub price: f64,
+    pub price: Decimal,
     #[serde(rename = "s")]
     pub size: u64,
 }
@@ -106,7 +130,7 @@ pub struct OptionOrderRequest {
     #[serde(rename = "type")]
     pub order_type: String,
     pub time_in_force: String,
-    pub limit_price: String,
+    pub limit_price: Decimal,
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,7 +196,7 @@ impl AlpacaPaperClient {
     pub async fn get_option_chain(
         &self,
         underlying_symbol: &str,
-        expiration_date: Option<&str>,
+        query: &OptionChainQuery<'_>,
     ) -> Result<OptionChainResponse, BrokerError> {
         let url = format!("{MARKET_DATA_BASE_URL}/v1beta1/options/snapshots/{underlying_symbol}");
         let mut req = self
@@ -182,8 +206,17 @@ impl AlpacaPaperClient {
             .header("APCA-API-SECRET-KEY", &self.api_secret)
             .query(&[("feed", "indicative"), ("limit", "100")]);
 
-        if let Some(exp) = expiration_date {
+        if let Some(exp) = query.expiration_date {
             req = req.query(&[("expiration_date", exp)]);
+        }
+        if let Some(contract_type) = query.contract_type {
+            req = req.query(&[("type", contract_type.as_api_str())]);
+        }
+        if let Some(min_strike) = query.strike_price_gte {
+            req = req.query(&[("strike_price_gte", min_strike.to_string())]);
+        }
+        if let Some(max_strike) = query.strike_price_lte {
+            req = req.query(&[("strike_price_lte", max_strike.to_string())]);
         }
 
         let resp = req.send().await?;
@@ -239,9 +272,10 @@ impl AlpacaPaperClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     #[test]
-    fn deserializes_option_chain_snapshot() {
+    fn deserializes_option_chain_snapshot_with_decimals() {
         let raw_json = r#"{
             "snapshots": {
                 "F261218C00012500": {
@@ -261,8 +295,9 @@ mod tests {
             .expect("contract present");
         let quote = snap.latest_quote.as_ref().expect("quote present");
 
-        assert_eq!(quote.bid_price, 0.03);
-        assert_eq!(quote.ask_price, 0.04);
+        assert_eq!(quote.bid_price, dec!(0.03));
+        assert_eq!(quote.ask_price, dec!(0.04));
+        assert_eq!(quote.ask_price - quote.bid_price, dec!(0.01));
     }
 
     #[test]
@@ -278,5 +313,11 @@ mod tests {
             client.record_order_action(),
             Err(BrokerError::DailyOrderLimitReached(300))
         ));
+    }
+
+    #[test]
+    fn formats_contract_type_for_api() {
+        assert_eq!(OptionContractType::Call.as_api_str(), "call");
+        assert_eq!(OptionContractType::Put.as_api_str(), "put");
     }
 }

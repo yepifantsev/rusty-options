@@ -1,4 +1,5 @@
-use rusty_options::broker::alpaca::AlpacaPaperClient;
+use rust_decimal::dec;
+use rusty_options::broker::alpaca::{AlpacaPaperClient, OptionChainQuery, OptionContractType};
 use std::error::Error;
 
 #[tokio::main]
@@ -13,9 +14,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         account.id, account.status, account.options_approved_level
     );
 
-    let chain = client.get_option_chain("F", Some("2026-12-18")).await?;
+    let query = OptionChainQuery {
+        expiration_date: Some("2026-12-24"),
+        contract_type: Some(OptionContractType::Call),
+        strike_price_gte: Some(dec!(12.42)),
+        strike_price_lte: None,
+    };
+
+    let chain = client.get_option_chain("F", &query).await?;
     println!(
-        "Fetched {} option contracts for F (2026-12-18):",
+        "Fetched {} call contracts for F (strike >= $12.42, exp 2026-12-24):",
         chain.snapshots.len()
     );
 
