@@ -11,6 +11,19 @@ const PAPER_TRADING_BASE_URL: &str = concat!("https://", "paper-api", ".alpaca.m
 const MARKET_DATA_BASE_URL: &str = concat!("https://", "data", ".alpaca.markets");
 const MAX_DAILY_ORDERS: u32 = 300;
 
+#[derive(Debug, Deserialize)]
+struct LatestStockQuoteResponse {
+    quote: StockQuote,
+}
+
+#[derive(Debug, Deserialize)]
+struct StockQuote {
+    #[serde(rename = "ap")]
+    ask_price: Decimal,
+    #[serde(rename = "bp")]
+    bid_price: Decimal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionContractType {
     Call,
@@ -29,6 +42,7 @@ impl OptionContractType {
 #[derive(Debug, Default, Clone)]
 pub struct OptionChainQuery<'a> {
     pub expiration_date: Option<&'a str>,
+    pub expiration_date_lte: Option<&'a str>,
     pub contract_type: Option<OptionContractType>,
     pub strike_price_gte: Option<Decimal>,
     pub strike_price_lte: Option<Decimal>,
@@ -199,37 +213,59 @@ impl AlpacaPaperClient {
         query: &OptionChainQuery<'_>,
     ) -> Result<OptionChainResponse, BrokerError> {
         let url = format!("{MARKET_DATA_BASE_URL}/v1beta1/options/snapshots/{underlying_symbol}");
-        let mut req = self
-            .http
-            .get(&url)
-            .header("APCA-API-KEY-ID", &self.api_key)
-            .header("APCA-API-SECRET-KEY", &self.api_secret)
-            .query(&[("feed", "indicative"), ("limit", "100")]);
+        let mut all_snapshots = HashMap::new();
+        let mut page_token: Option<String> = None;
 
-        if let Some(exp) = query.expiration_date {
-            req = req.query(&[("expiration_date", exp)]);
-        }
-        if let Some(contract_type) = query.contract_type {
-            req = req.query(&[("type", contract_type.as_api_str())]);
-        }
-        if let Some(min_strike) = query.strike_price_gte {
-            req = req.query(&[("strike_price_gte", min_strike.to_string())]);
-        }
-        if let Some(max_strike) = query.strike_price_lte {
-            req = req.query(&[("strike_price_lte", max_strike.to_string())]);
+        for _ in 0..10 {
+            let mut req = self
+                .http
+                .get(&url)
+                .header("APCA-API-KEY-ID", &self.api_key)
+                .header("APCA-API-SECRET-KEY", &self.api_secret)
+                .query(&[("feed", "indicative"), ("limit", "100")]);
+
+            if let Some(exp) = query.expiration_date {
+                req = req.query(&[("expiration_date", exp)]);
+            }
+            if let Some(exp_lte) = query.expiration_date_lte {
+                req = req.query(&[("expiration_date_lte", exp_lte)]);
+            }
+            if let Some(contract_type) = query.contract_type {
+                req = req.query(&[("type", contract_type.as_api_str())]);
+            }
+            if let Some(min_strike) = query.strike_price_gte {
+                req = req.query(&[("strike_price_gte", min_strike.to_string())]);
+            }
+            if let Some(max_strike) = query.strike_price_lte {
+                req = req.query(&[("strike_price_lte", max_strike.to_string())]);
+            }
+            if let Some(ref token) = page_token {
+                req = req.query(&[("page_token", token)]);
+            }
+
+            let resp = req.send().await?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                return Err(BrokerError::Api {
+                    status: status.as_u16(),
+                    body,
+                });
+            }
+
+            let page = resp.json::<OptionChainResponse>().await?;
+            all_snapshots.extend(page.snapshots);
+
+            match page.next_page_token {
+                Some(next) if !next.is_empty() => page_token = Some(next),
+                _ => break,
+            }
         }
 
-        let resp = req.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(BrokerError::Api {
-                status: status.as_u16(),
-                body,
-            });
-        }
-
-        Ok(resp.json::<OptionChainResponse>().await?)
+        Ok(OptionChainResponse {
+            snapshots: all_snapshots,
+            next_page_token: None,
+        })
     }
 
     pub async fn submit_option_order(
@@ -266,6 +302,34 @@ impl AlpacaPaperClient {
             return Err(BrokerError::DailyOrderLimitReached(current));
         }
         Ok(self.daily_order_count.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    pub async fn get_underlying_price(&self, symbol: &str) -> Result<Decimal, BrokerError> {
+        let url = format!("{MARKET_DATA_BASE_URL}/v2/stocks/{symbol}/quotes/latest");
+        let resp = self
+            .http
+            .get(&url)
+            .header("APCA-API-KEY-ID", &self.api_key)
+            .header("APCA-API-SECRET-KEY", &self.api_secret)
+            .query(&[("feed", "iex")])
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(BrokerError::Api {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let parsed = resp.json::<LatestStockQuoteResponse>().await?;
+        if parsed.quote.bid_price > Decimal::ZERO && parsed.quote.ask_price > Decimal::ZERO {
+            Ok((parsed.quote.bid_price + parsed.quote.ask_price) / Decimal::from(2))
+        } else {
+            Ok(parsed.quote.ask_price.max(parsed.quote.bid_price))
+        }
     }
 }
 
