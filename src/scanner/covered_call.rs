@@ -217,7 +217,7 @@ pub fn scan_snapshots(
 }
 
 /// Converts a `YYYY-MM-DD` date string into civil days since 1970-01-01 (Howard Hinnant algorithm).
-fn parse_ymd_to_days(ymd: &str) -> Result<u32, ScanError> {
+pub(crate) fn parse_ymd_to_days(ymd: &str) -> Result<u32, ScanError> {
     let parts: Vec<&str> = ymd.split('-').collect();
     if parts.len() != 3 {
         return Err(ScanError::InvalidExpirationDate(ymd.to_string()));
