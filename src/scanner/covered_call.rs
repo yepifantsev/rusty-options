@@ -1,6 +1,5 @@
 use crate::broker::alpaca::{OptionChainResponse, OptionContractType, OptionSnapshot};
-use rust_decimal::Decimal;
-use rust_decimal::dec;
+use rust_decimal::{Decimal, RoundingStrategy, dec};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
@@ -169,7 +168,10 @@ pub fn scan_snapshots(
             continue;
         }
 
-        let midpoint = ((quote.bid_price + quote.ask_price) / dec!(2)).round_dp(2);
+        //let midpoint = ((quote.bid_price + quote.ask_price) / dec!(2)).round_dp(2);
+        // With consistent half-up rounding ($0.085 -> $0.09):
+        let midpoint = ((quote.bid_price + quote.ask_price) / dec!(2))
+            .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
         let gross_credit_per_contract = midpoint * Decimal::from(CONTRACT_MULTIPLIER);
 
         // Target Buy-to-Close at 25% of opening midpoint credit, floored at $0.01
@@ -340,5 +342,56 @@ mod tests {
         assert_eq!(best.gross_credit_per_contract, dec!(4.00));
         assert_eq!(best.btc_target_price, dec!(0.01));
         assert_eq!(best.annualized_yield_pct, dec!(29.39));
+    }
+
+    #[test]
+    fn test_midpoint_half_up_rounding_and_min_bid_filter() {
+        let mut snapshots = HashMap::new();
+
+        // Given bid $0.08 and ask $0.09, raw midpoint is $0.085 -> should round to $0.09
+        snapshots.insert(
+            "F261218C00012500".to_string(),
+            OptionSnapshot {
+                latest_quote: Some(OptionQuote {
+                    bid_price: dec!(0.08),
+                    bid_size: 50,
+                    ask_price: dec!(0.09),
+                    ask_size: 40,
+                }),
+                latest_trade: None,
+                greeks: None,
+                implied_volatility: Some(0.32),
+            },
+        );
+
+        // Given bid $0.01 and ask $0.02, min_bid ($0.03) should filter it out
+        snapshots.insert(
+            "F261218C00013000".to_string(),
+            OptionSnapshot {
+                latest_quote: Some(OptionQuote {
+                    bid_price: dec!(0.01),
+                    bid_size: 100,
+                    ask_price: dec!(0.02),
+                    ask_size: 80,
+                }),
+                latest_trade: None,
+                greeks: None,
+                implied_volatility: Some(0.32),
+            },
+        );
+
+        let rule = CoveredCallRule {
+            cost_basis: dec!(12.42),
+            min_bid: dec!(0.03),
+            max_spread: dec!(0.10),
+            min_dte: 1,
+            max_dte: 21,
+            max_delta: None,
+        };
+
+        let results = scan_snapshots(&snapshots, "2026-12-14", &rule).expect("scan succeeds");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].symbol, "F261218C00012500");
+        assert_eq!(results[0].midpoint, dec!(0.09));
     }
 }

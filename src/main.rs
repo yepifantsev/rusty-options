@@ -20,8 +20,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "F",
             CoveredCallRule {
                 cost_basis: dec!(12.42),
+                min_bid: dec!(0.03), // Filters out $0.01-$0.02 low-premium contracts
                 max_spread: dec!(0.05),
-                min_bid: dec!(0.01),
                 min_dte: 1,
                 max_dte: 21,
                 max_delta: Some(0.30),
