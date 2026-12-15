@@ -11,6 +11,22 @@ const PAPER_TRADING_BASE_URL: &str = concat!("https://", "paper-api", ".alpaca.m
 const MARKET_DATA_BASE_URL: &str = concat!("https://", "data", ".alpaca.markets");
 const MAX_DAILY_ORDERS: u32 = 300;
 
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct Position {
+    pub symbol: String,
+    pub qty: String,
+    pub asset_class: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct OpenOrder {
+    pub id: String,
+    pub symbol: String,
+    pub side: String,
+    pub status: String,
+    pub limit_price: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct LatestStockQuoteResponse {
     quote: StockQuote,
@@ -141,6 +157,7 @@ pub struct OptionOrderRequest {
     pub symbol: String,
     pub qty: String,
     pub side: String,
+    pub position_intent: String,
     #[serde(rename = "type")]
     pub order_type: String,
     pub time_in_force: String,
@@ -330,6 +347,73 @@ impl AlpacaPaperClient {
         } else {
             Ok(parsed.quote.ask_price.max(parsed.quote.bid_price))
         }
+    }
+
+    pub async fn get_positions(&self) -> Result<Vec<Position>, BrokerError> {
+        let url = format!("{PAPER_TRADING_BASE_URL}/v2/positions");
+        let resp = self
+            .http
+            .get(&url)
+            .header("APCA-API-KEY-ID", &self.api_key)
+            .header("APCA-API-SECRET-KEY", &self.api_secret)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(BrokerError::Api {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        Ok(resp.json::<Vec<Position>>().await?)
+    }
+
+    pub async fn get_open_orders(&self) -> Result<Vec<OpenOrder>, BrokerError> {
+        let url = format!("{PAPER_TRADING_BASE_URL}/v2/orders");
+        let resp = self
+            .http
+            .get(&url)
+            .header("APCA-API-KEY-ID", &self.api_key)
+            .header("APCA-API-SECRET-KEY", &self.api_secret)
+            .query(&[("status", "open")])
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(BrokerError::Api {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        Ok(resp.json::<Vec<OpenOrder>>().await?)
+    }
+
+    pub async fn get_order(&self, order_id: &str) -> Result<OpenOrder, BrokerError> {
+        let url = format!("{PAPER_TRADING_BASE_URL}/v2/orders/{order_id}");
+        let resp = self
+            .http
+            .get(&url)
+            .header("APCA-API-KEY-ID", &self.api_key)
+            .header("APCA-API-SECRET-KEY", &self.api_secret)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(BrokerError::Api {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        Ok(resp.json::<OpenOrder>().await?)
     }
 }
 

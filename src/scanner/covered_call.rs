@@ -117,23 +117,31 @@ pub struct CoveredCallCandidate {
 pub fn scan_covered_calls(
     chain: &OptionChainResponse,
     today_ymd: &str,
+    spot_price: Decimal,
     rule: &CoveredCallRule,
 ) -> Result<Vec<CoveredCallCandidate>, ScanError> {
-    scan_snapshots(&chain.snapshots, today_ymd, rule)
+    scan_snapshots(&chain.snapshots, today_ymd, spot_price, rule)
 }
 
 pub fn scan_snapshots(
     snapshots: &HashMap<String, OptionSnapshot>,
     today_ymd: &str,
+    spot_price: Decimal,
     rule: &CoveredCallRule,
 ) -> Result<Vec<CoveredCallCandidate>, ScanError> {
     let today_days = parse_ymd_to_days(today_ymd)?;
+    let min_strike = rule.cost_basis.max(spot_price);
     let mut candidates = Vec::new();
 
     for (raw_symbol, snapshot) in snapshots {
         let Ok(occ) = OccSymbol::parse(raw_symbol) else {
             continue;
         };
+
+        // Enforce strict strike floor: max(cost_basis, spot_price)
+        if occ.contract_type != OptionContractType::Call || occ.strike < min_strike {
+            continue;
+        }
 
         if occ.contract_type != OptionContractType::Call || occ.strike < rule.cost_basis {
             continue;
@@ -177,9 +185,10 @@ pub fn scan_snapshots(
         // Target Buy-to-Close at 25% of opening midpoint credit, floored at $0.01
         let btc_target_price = (midpoint * dec!(0.25)).round_dp(2).max(dec!(0.01));
 
-        let annualized_yield_pct = if rule.cost_basis > Decimal::ZERO {
+        let capital_at_risk = rule.cost_basis.max(spot_price);
+        let annualized_yield_pct = if capital_at_risk > Decimal::ZERO {
             let effective_days = Decimal::from(dte.max(1));
-            ((midpoint / rule.cost_basis)
+            ((midpoint / capital_at_risk)
                 * (Decimal::from(DAYS_PER_YEAR) / effective_days)
                 * dec!(100))
             .round_dp(2)
@@ -332,7 +341,8 @@ mod tests {
             max_delta: None,
         };
 
-        let results = scan_snapshots(&snapshots, "2026-12-14", &rule).expect("scan succeeds");
+        let results =
+            scan_snapshots(&snapshots, "2026-12-14", dec!(11.00), &rule).expect("scan succeeds");
         assert_eq!(results.len(), 1);
 
         let best = &results[0];
@@ -389,9 +399,45 @@ mod tests {
             max_delta: None,
         };
 
-        let results = scan_snapshots(&snapshots, "2026-12-14", &rule).expect("scan succeeds");
+        let results =
+            scan_snapshots(&snapshots, "2026-12-14", dec!(11.00), &rule).expect("scan succeeds");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].symbol, "F261218C00012500");
         assert_eq!(results[0].midpoint, dec!(0.09));
+    }
+
+    #[test]
+    fn uses_spot_price_for_yield_when_above_cost_basis() {
+        let mut snapshots = HashMap::new();
+        snapshots.insert(
+            "TSLA261216C00372500".to_string(),
+            OptionSnapshot {
+                latest_quote: Some(OptionQuote {
+                    bid_price: dec!(1.87),
+                    bid_size: 20,
+                    ask_price: dec!(1.91),
+                    ask_size: 20,
+                }),
+                latest_trade: None,
+                greeks: None,
+                implied_volatility: Some(0.45),
+            },
+        );
+
+        let rule = CoveredCallRule {
+            cost_basis: dec!(152.94),
+            max_spread: dec!(1.00),
+            min_bid: dec!(0.10),
+            min_dte: 1,
+            max_dte: 21,
+            max_delta: None,
+        };
+
+        let results =
+            scan_snapshots(&snapshots, "2026-12-15", dec!(365.97), &rule).expect("scan succeeds");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].midpoint, dec!(1.89));
+        // ($1.89 / $365.97) * 365 * 100 = 188.50% (instead of 451.06% using $152.94 basis)
+        assert_eq!(results[0].annualized_yield_pct, dec!(188.50));
     }
 }
