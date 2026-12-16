@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rusty-options Dashboard</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --green: #3fb950; }
+    body { margin: 0; padding: 1rem; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; margin-bottom: 1rem; }
+    h1 { font-size: 1.25rem; margin: 0; color: var(--accent); }
+    .meta { font-size: 0.85rem; color: var(--muted); }
+    .spots { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.25rem; }
+    .pill { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 0.4rem 0.75rem; font-size: 0.9rem; }
+    h2 { font-size: 1.05rem; margin: 1.25rem 0 0.5rem; }
+    .table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; white-space: nowrap; }
+    th, td { padding: 0.55rem 0.75rem; text-align: right; border-bottom: 1px solid var(--border); }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    .yield { color: var(--green); font-weight: 600; }
+    .empty { padding: 1rem; color: var(--muted); text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>rusty-options</h1>
+      <div class="meta" id="meta">Loading scan data...</div>
+    </header>
+    <div class="spots" id="spots"></div>
+
+    <h2>Covered Call Candidates</h2>
+    <div class="table-wrap" id="calls"></div>
+
+    <h2>Cash-Secured Put Candidates</h2>
+    <div class="table-wrap" id="puts"></div>
+  </div>
+
+  <script>
+    const fmt = (n) => Number(n).toFixed(2);
+    async function load() {
+      try {
+        const res = await fetch('./data.json', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json();
+
+        document.getElementById('meta').textContent =
+          `Scan Date (ET): ${d.generated_date_et} | Horizon: ${d.horizon_end_et} | Buying Power: $${fmt(d.buying_power)}`;
+
+        document.getElementById('spots').innerHTML = (d.spot_prices || [])
+          .map(s => `<div class="pill"><strong>${s.symbol}</strong>: $${fmt(s.spot_price)}</div>`)
+          .join('');
+
+        const calls = (d.covered_calls || []).slice(0, 15);
+        document.getElementById('calls').innerHTML = calls.length ? `
+          <table>
+            <thead><tr><th>Contract</th><th>Exp (DTE)</th><th>Strike</th><th>Bid / Ask</th><th>Mid</th><th>BTC Target</th><th>Ann. Yield</th></tr></thead>
+            <tbody>${calls.map(c => `
+              <tr>
+                <td>${c.symbol}</td>
+                <td>${c.expiration} (${c.dte}d)</td>
+                <td>$${fmt(c.strike)}</td>
+                <td>$${fmt(c.bid)} / $${fmt(c.ask)}</td>
+                <td>$${fmt(c.midpoint)}</td>
+                <td>$${fmt(c.btc_target_price)}</td>
+                <td class="yield">${fmt(c.annualized_yield_pct)}%</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">No matching covered call candidates.</div>';
+
+        const puts = (d.cash_secured_puts || []).slice(0, 15);
+        document.getElementById('puts').innerHTML = puts.length ? `
+          <table>
+            <thead><tr><th>Contract</th><th>Exp (DTE)</th><th>Strike</th><th>Collateral</th><th>Bid / Ask</th><th>Mid</th><th>Delta</th><th>BTC Target</th><th>Ann. Yield</th></tr></thead>
+            <tbody>${puts.map(p => `
+              <tr>
+                <td>${p.symbol}</td>
+                <td>${p.expiration} (${p.dte}d)</td>
+                <td>$${fmt(p.strike)}</td>
+                <td>$${fmt(p.required_collateral)}</td>
+                <td>$${fmt(p.bid)} / $${fmt(p.ask)}</td>
+                <td>$${fmt(p.midpoint)}</td>
+                <td>${p.delta != null ? Number(p.delta).toFixed(2) : 'n/a'}</td>
+                <td>$${fmt(p.btc_target_price)}</td>
+                <td class="yield">${fmt(p.annualized_yield_pct)}%</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>` : '<div class="empty">No matching cash-secured put candidates.</div>';
+      } catch (err) {
+        document.getElementById('meta').textContent = `Failed to load data.json: ${err.message}`;
+      }
+    }
+    load();
+  </script>
+</body>
+</html>

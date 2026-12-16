@@ -3,10 +3,13 @@ use rusty_options::broker::alpaca::{
     AlpacaPaperClient, OpenOrder, OptionChainQuery, OptionContractType, OptionOrderRequest,
     Position,
 };
+use rusty_options::output::pages::{PagesReport, SpotQuoteSummary, write_pages_report};
 use rusty_options::scanner::covered_call::{
     CoveredCallCandidate, CoveredCallRule, OccSymbol, scan_covered_calls,
 };
-use rusty_options::scanner::put::{CashSecuredPutRule, scan_cash_secured_puts};
+use rusty_options::scanner::put::{
+    CashSecuredPutCandidate, CashSecuredPutRule, scan_cash_secured_puts,
+};
 use std::collections::HashMap;
 use std::error::Error;
 use std::str::FromStr;
@@ -65,6 +68,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     ];
 
     let mut spot_prices: HashMap<&str, Decimal> = HashMap::new();
+    let mut all_covered_calls: Vec<CoveredCallCandidate> = Vec::new();
 
     for (ticker, rule) in &holdings {
         let spot_price = client.get_underlying_price(ticker).await?;
@@ -112,6 +116,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 c.annualized_yield_pct
             );
         }
+
+        all_covered_calls.extend(candidates);
     }
 
     // Put scan flow
@@ -127,9 +133,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ("TSLA", dec!(340.00), dec!(0.50)),
     ];
 
+    let mut all_puts: Vec<CashSecuredPutCandidate> = Vec::new();
+
     for (ticker, max_entry_price, max_spread) in put_targets {
         if let Some(&spot) = spot_prices.get(ticker) {
-            run_put_scan(
+            let puts = run_put_scan(
                 &client,
                 ticker,
                 spot,
@@ -140,7 +148,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 &exp_lte,
             )
             .await?;
+            all_puts.extend(puts);
         }
+    }
+
+    if let Some(export_path) = parse_export_json_arg() {
+        let mut spot_list: Vec<SpotQuoteSummary> = spot_prices
+            .iter()
+            .map(|(&sym, &price)| SpotQuoteSummary {
+                symbol: sym.to_string(),
+                spot_price: price,
+            })
+            .collect();
+        spot_list.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+
+        let report = PagesReport {
+            generated_date_et: today_ymd,
+            horizon_end_et: exp_lte,
+            buying_power: available_cash,
+            spot_prices: spot_list,
+            covered_calls: all_covered_calls,
+            cash_secured_puts: all_puts,
+        };
+
+        write_pages_report(&export_path, &report)?;
+        println!("\nExported dashboard data to {export_path}");
     }
 
     Ok(())
@@ -156,7 +188,7 @@ async fn run_put_scan(
     available_cash: Decimal,
     today_ymd: &str,
     exp_lte: &str,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Vec<CashSecuredPutCandidate>, Box<dyn Error>> {
     // Only sell OTM puts at or below both spot price and your target entry price
     let max_strike = max_entry_price.min(spot);
 
@@ -214,7 +246,7 @@ async fn run_put_scan(
         );
     }
 
-    Ok(())
+    Ok(affordable)
 }
 
 async fn execute_covered_call_paper(
@@ -368,6 +400,19 @@ fn current_et_date_and_horizon(horizon_days: i64) -> (String, String) {
         format_days_to_ymd(et_days),
         format_days_to_ymd(et_days + horizon_days),
     )
+}
+
+fn parse_export_json_arg() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--export-json" {
+            return args.next();
+        }
+        if let Some(val) = arg.strip_prefix("--export-json=") {
+            return Some(val.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

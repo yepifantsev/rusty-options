@@ -1,0 +1,48 @@
+name: Update GitHub Pages Scan Data
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Mon-Fri at 9:45 AM EST (14:45 UTC) and 1:30 PM EST (18:30 UTC)
+    - cron: '45 14 * * 1-5'
+    - cron: '30 18 * * 1-5'
+
+permissions:
+  contents: write
+
+jobs:
+  update-scan:
+    runs-on: ubuntu-latest
+    env:
+      APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+      APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Generate docs/data.json
+        run: cargo run --release -- --export-json docs/data.json
+
+      - name: Commit and push updated scan data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git add docs/data.json
+          if git diff --staged --quiet; then
+            echo "No changes to docs/data.json"
+          else
+            git commit -m "chore(data): update options scan snapshot"
+            git push
+          fi
