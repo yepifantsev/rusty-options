@@ -10,7 +10,7 @@ use rusty_options::scanner::put::{CashSecuredPutRule, scan_cash_secured_puts};
 use std::collections::HashMap;
 use std::error::Error;
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
 
 #[tokio::main]
@@ -37,8 +37,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         account.id, account.status, account.options_approved_level
     );
 
-    let today_ymd = "2026-12-15";
-    let exp_lte = "2027-01-05";
+    let (today_ymd, exp_lte) = current_et_date_and_horizon(21);
 
     let holdings = [
         (
@@ -75,14 +74,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
         let query = OptionChainQuery {
             expiration_date: None,
-            expiration_date_lte: Some(exp_lte),
+            expiration_date_lte: Some(&exp_lte),
             contract_type: Some(OptionContractType::Call),
             strike_price_gte: Some(min_strike),
             strike_price_lte: None,
         };
 
         let chain = client.get_option_chain(ticker, &query).await?;
-        let candidates = scan_covered_calls(&chain, today_ymd, spot_price, rule)?;
+        let candidates = scan_covered_calls(&chain, &today_ymd, spot_price, rule)?;
 
         println!(
             "\n{} Covered Call Candidates (spot: ${:.2}, basis: ${}, min strike: ${:.2}, {} OTM matches):",
@@ -137,8 +136,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 max_entry_price,
                 max_spread,
                 available_cash,
-                today_ymd,
-                exp_lte,
+                &today_ymd,
+                &exp_lte,
             )
             .await?;
         }
@@ -341,4 +340,61 @@ async fn execute_covered_call_paper(
     );
 
     Ok(())
+}
+
+fn format_days_to_ymd(days_since_epoch: i64) -> String {
+    // Inverse of Howard Hinnant civil-from-days algorithm
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn current_et_date_and_horizon(horizon_days: i64) -> (String, String) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs() as i64;
+    // Offset UTC by -5 hours for US Eastern (EST) market date
+    let et_days = (now_secs - 5 * 3600).div_euclid(86_400);
+    (
+        format_days_to_ymd(et_days),
+        format_days_to_ymd(et_days + horizon_days),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_civil_days_to_ymd_accurately() {
+        // Unix epoch baseline (1970-01-01 = day 0)
+        assert_eq!(format_days_to_ymd(0), "1970-01-01");
+
+        // Year-end rollover verification (2026-12-16 + 21 days -> 2027-01-06)
+        // 2026-12-16 is 20,803 days since 1970-01-01
+        assert_eq!(format_days_to_ymd(20_803), "2026-12-16");
+        assert_eq!(format_days_to_ymd(20_803 + 21), "2027-01-06");
+
+        // Leap-year date verification (2028-02-29 = day 21,243)
+        assert_eq!(format_days_to_ymd(21_243), "2028-02-29");
+    }
+
+    #[test]
+    fn current_et_date_and_horizon_returns_valid_ymd_pair() {
+        let (today, horizon) = current_et_date_and_horizon(21);
+        assert_eq!(today.len(), 10);
+        assert_eq!(horizon.len(), 10);
+        assert_eq!(&today[4..5], "-");
+        assert_eq!(&today[7..8], "-");
+        assert_ne!(today, horizon);
+    }
 }
