@@ -3,4 +3,4 @@ sign-commit = false
 sign-tag = false
 tag-name = "v{{version}}"
 pre-release-commit-message = "chore: release v{{version}}"
-pre-release-hook = ["git-cliff", "-o", "CHANGELOG.md", "--tag", "v{{version}}"]
+pre-release-hook = ["sh", "-c", "git-cliff -o CHANGELOG.md --tag v{{version}} && git add CHANGELOG.md"]
